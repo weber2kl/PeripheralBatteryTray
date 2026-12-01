@@ -47,6 +47,9 @@ internal class Checks {
         var saved=DeviceReading.From("G435","Отключено","","USB","≈4%",DateTime.Now);
         Require(saved.Percent==4 && saved.Stale && !saved.Low && saved.State=="Отключено","offline cached estimate");
         Require(DeviceReading.From("Mouse","20% · Заряжается","","USB",null,DateTime.Now).Caption=="Заряжается","confirmed charge flag");
+        Require(Preferences.ShouldAlert(15,false,false),"fresh low threshold");
+        Require(!Preferences.ShouldAlert(4,true,false) && !Preferences.ShouldAlert(null,false,false),"ignore stale and missing");
+        Require(!Preferences.ShouldAlert(4,false,true) && !Preferences.ShouldAlert(16,false,false),"no repeated low alert");
         SynchronizationContextReset();
         var run=typeof(Tray).GetMethod("Run",fields);
         var task=(Task<string>)run.Invoke(tray,new object[]{Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),"-NoProfile -Command Start-Sleep -Seconds 5",150});

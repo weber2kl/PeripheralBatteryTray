@@ -7,7 +7,7 @@ using Microsoft.Win32;
 internal sealed class DeviceReading {
     public string Name, Transport, State, Caption, Value;
     public int? Percent;
-    public bool Stale;
+    public bool Stale, WaitingForAudio;
     public bool Low {get{return !Stale && Percent.HasValue && Percent<=15;}}
     public static DeviceReading From(string name,string status,string detail,string transport,string saved,DateTime when) {
         var r=new DeviceReading{Name=name,Transport=transport};
@@ -18,22 +18,24 @@ internal sealed class DeviceReading {
         r.Stale=cached;
         r.State=status=="Отключено"?"Отключено":live || status=="Заряд недоступен"?"Подключено":
             detail.Contains("Аудиосеанс")?"Приёмник подключён":detail.Contains("Следующее чтение")?"Приёмник подключён":"Связь не подтверждена";
-        r.Caption=cached?"Последнее показание · "+when.ToString(when.Date==DateTime.Today?"HH:mm":"dd.MM HH:mm"):
+        r.Caption=cached?"Последнее показание · "+when.ToString(when.Date==DateTime.Today?"'сегодня в' HH:mm":"dd.MM HH:mm"):
             !live?"Заряд недоступен":status.Contains("Заряжается")?"Заряжается":r.Low?"Низкий заряд":"Обновлено в "+when.ToString("HH:mm");
-        if(r.Value.StartsWith("≈"))r.Caption=cached?"Оценка · последнее чтение "+when.ToString(when.Date==DateTime.Today?"HH:mm":"dd.MM HH:mm"):"Оценка по напряжению · "+when.ToString("HH:mm");
-        return r;
+        if(r.Value.StartsWith("≈"))r.Caption=cached?"Оценка · последнее чтение "+when.ToString(when.Date==DateTime.Today?"'сегодня в' HH:mm":"dd.MM HH:mm"):"Оценка по напряжению · "+when.ToString("HH:mm");
+        r.WaitingForAudio=detail.Contains("Аудиосеанс") || detail.Contains("G435 занят");return r;
     }
 }
 
 internal sealed class DeviceFlyout : Form {
     readonly DeviceReading[] rows;
     readonly Panel list=new Panel();
+    readonly Action refresh;
+    readonly Func<bool> polling;
     Rectangle anchor;
     readonly Timer dismissal=new Timer{Interval=35};
     [System.Runtime.InteropServices.DllImport("user32")]static extern short GetAsyncKeyState(int key);
     readonly ToolTip hints=new ToolTip();
-    public DeviceFlyout(DeviceReading[] readings) {
-        rows=readings; Text="Заряд устройств";FormBorderStyle=FormBorderStyle.None;
+    public DeviceFlyout(DeviceReading[] readings,Action refresh,Func<bool> polling) {
+        this.refresh=refresh;this.polling=polling;rows=readings; Text="Заряд устройств";FormBorderStyle=FormBorderStyle.None;
         ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;TopMost=true;
         list.Dock=DockStyle.Fill;list.AutoScroll=true;Controls.Add(list);
         Deactivate+=(sender,e)=>{if(!anchor.Contains(Cursor.Position))Hide();};
@@ -68,6 +70,8 @@ internal sealed class DeviceFlyout : Form {
         list.SuspendLayout();
         hints.RemoveAll();while(list.Controls.Count>0)list.Controls[0].Dispose();
         BackColor=list.BackColor=bg;LabelAt(list,"Заряд устройств",heading,fg,pad,u(7),w-2*pad,u(34));
+        var button=new Button{Text="↻",AccessibleName="Обновить заряд",Font=number,FlatStyle=FlatStyle.Flat,ForeColor=fg,Size=new Size(u(32),u(30)),Location=new Point(w-pad-u(32),u(10)),Enabled=!polling()};
+        button.FlatAppearance.BorderSize=0;button.Click+=(s,e)=>refresh();hints.SetToolTip(button,"Обновить сейчас");list.Controls.Add(button);button.BringToFront();
         for(int i=0;i<rows.Length;i++){
             DeviceReading r=rows[i];if(r==null)continue;
             int x=u(58), valueWidth=u(62), textWidth=w-x-pad-valueWidth-u(4);
@@ -81,6 +85,7 @@ internal sealed class DeviceFlyout : Form {
             var bar=new Panel{Location=new Point(x,y),Size=new Size(w-x-pad,u(4)),BackColor=track};
             if(r.Percent.GetValueOrDefault()>0)bar.Controls.Add(new Panel{Dock=DockStyle.Left,Width=bar.Width*r.Percent.Value/100,BackColor=r.Stale?sub:accent});
             list.Controls.Add(bar);y+=u(9);LabelAt(list,r.Caption,small,sub,x,y,w-x-pad,u(22));y+=u(34);
+            if(r.WaitingForAudio){LabelAt(list,"Обновим после паузы в звуке",small,sub,x,y-u(12),w-x-pad,u(22));y+=u(16);}
             if(i==0){list.Controls.Add(new Panel{Location=new Point(pad,y),Size=new Size(w-2*pad,1),BackColor=track});y+=u(13);}
         }
         list.ResumeLayout();ClientSize=new Size(w,Math.Min(y,area.Height));

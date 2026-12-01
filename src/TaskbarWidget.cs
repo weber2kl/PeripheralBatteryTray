@@ -19,11 +19,41 @@ internal sealed class TaskbarWidget : Control {
     readonly string[] labels={"—","—"}, descriptions={"Мышь","Наушники"};
     readonly ContextMenuStrip[] menus;
     readonly ToolTip tip=new ToolTip();
+    // Alpha 1 keeps the spaces hit-testable. Windows passes clicks through alpha 0.
+    sealed class ClickSurface : Control {
+        readonly TaskbarWidget owner;
+        [DllImport("user32")]static extern bool SetLayeredWindowAttributes(IntPtr w,uint color,byte opacity,uint flags);
+        public ClickSurface(TaskbarWidget owner){this.owner=owner;BackColor=Color.Black;}
+        protected override CreateParams CreateParams {
+            get {var p=base.CreateParams;p.Parent=owner.host;p.Style=0x50000000;p.ExStyle=0x08080004;return p;}
+        }
+        public void Detach(){if(IsHandleCreated)DestroyHandle();}
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SetLayeredWindowAttributes(Handle,0,1,2);}
+        protected override void WndProc(ref Message message){
+            // The shell owns the parent window. Consume WM_CONTEXTMENU here so
+            // Explorer cannot replace our device menu with its taskbar menu.
+            if(message.Msg==0x204){Capture=true;message.Result=IntPtr.Zero;return;}
+            if(message.Msg==0x205){
+                Capture=false;
+                Point point=Cursor.Position;
+                var menu=owner.menus[owner.At(owner.PointToClient(point))];
+                var settle=new Timer{Interval=100};
+                settle.Tick+=(s,e)=>{settle.Dispose();if(!menu.IsDisposed)menu.Show(point);};
+                settle.Start();message.Result=IntPtr.Zero;return;
+            }
+            if(message.Msg==0x7b){message.Result=IntPtr.Zero;return;}
+            base.WndProc(ref message);
+        }
+        protected override void OnMouseUp(MouseEventArgs e){owner.OnMouseUp(e);}
+        protected override void OnMouseMove(MouseEventArgs e){owner.OnMouseMove(e);}
+        protected override void OnMouseLeave(EventArgs e){owner.OnMouseLeave(e);}
+    }
+    readonly ClickSurface surface;
     IntPtr host;
     public event Action<Rectangle> OpenDetails;
     int hovered=-1;
     public TaskbarWidget(ContextMenuStrip[] menus) {
-        this.menus=menus;
+        this.menus=menus;surface=new ClickSurface(this);
         SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
         TabStop=false;
         AccessibleRole=AccessibleRole.Pane;
@@ -42,9 +72,9 @@ internal sealed class TaskbarWidget : Control {
         notify=FindWindowEx(bar,IntPtr.Zero,"TrayNotifyWnd",null);
         Rect br,tr,rr;
         if(bar==IntPtr.Zero || band==IntPtr.Zero || notify==IntPtr.Zero || !GetWindowRect(bar,out br) || !GetWindowRect(notify,out tr) || !GetWindowRect(band,out rr) || br.right-br.left<br.bottom-br.top) {
-            if(IsHandleCreated)DestroyHandle(); return false;
+            surface.Detach();if(IsHandleCreated)DestroyHandle(); return false;
         }
-        if(host!=bar && IsHandleCreated)DestroyHandle();
+        if(host!=bar && IsHandleCreated){surface.Detach();DestroyHandle();}
         host=bar;
         int width=Math.Min(136,Math.Max(118,(br.bottom-br.top)*2+20));
         int right=tr.left-2, left=right-width;
@@ -53,7 +83,8 @@ internal sealed class TaskbarWidget : Control {
             if(left>rr.left+100 && rr.right!=left)SetWindowPos(band,IntPtr.Zero,0,0,left-rr.left,rr.bottom-rr.top,0x16);
             reservedRight=left;
         }
-        return SetWindowPos(Handle,IntPtr.Zero,left-br.left,0,width,br.bottom-br.top,0x50);
+        if(!SetWindowPos(Handle,IntPtr.Zero,left-br.left,0,width,br.bottom-br.top,0x50))return false;
+        return SetWindowPos(surface.Handle,IntPtr.Zero,left-br.left,0,width,br.bottom-br.top,0x50);
     }
     void ReleaseSpace(){
         Rect r,t;
@@ -71,7 +102,7 @@ internal sealed class TaskbarWidget : Control {
         value=value.TrimStart('·','≈');
         labels[i]=value;descriptions[i]=name+" · "+status;
         AccessibleName=string.Join("; ",descriptions);
-        if(hovered==i)tip.SetToolTip(this,descriptions[i]);
+        if(hovered==i)tip.SetToolTip(surface,descriptions[i]);
         if(IsHandleCreated)Invalidate();
     }
     static GraphicsPath Rounded(float x,float y,float w,float h,float r) {
@@ -96,7 +127,7 @@ internal sealed class TaskbarWidget : Control {
     }
     bool Stacked {get{return Width<118 && Height>=32;}}
     int At(Point p){return Stacked?(p.Y<Height/2?0:1):(p.X<Width/2?0:1);}
-    protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.Location);if(hovered!=i){hovered=i;tip.SetToolTip(this,descriptions[i]);Invalidate();}}
+    protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.Location);if(hovered!=i){hovered=i;tip.SetToolTip(surface,descriptions[i]);Invalidate();}}
     protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=-1;Invalidate();}
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(e.Button==MouseButtons.Left && OpenDetails!=null)OpenDetails(RectangleToScreen(ClientRectangle));else if(e.Button==MouseButtons.Right)menus[At(e.Location)].Show(Cursor.Position);}
     protected override void OnPaint(PaintEventArgs e) {
@@ -143,6 +174,8 @@ internal sealed class TaskbarWidget : Control {
                 Glyph(g,i,new Rectangle(x,cell.Y+(cell.Height-icon)/2,icon,icon),fg,bg);
                 int percent; bool low=int.TryParse(labels[i].TrimEnd('%'),out percent) && percent<=15 && !descriptions[i].Contains("Последнее показание");
                 Color textColor=low?(bg.GetBrightness()>.58f?Color.DarkRed:Color.LightSalmon):fg;
+                if(!SystemInformation.HighContrast && descriptions[i].Contains("Последнее показание"))
+                    textColor=bg.GetBrightness()>.58f?Color.FromArgb(90,93,97):Color.FromArgb(174,178,184);
                 TextRenderer.DrawText(g,labels[i],font,new Rectangle(x+icon+2,cell.Top,Math.Max(1,cell.Right-x-icon-5),cell.Height),textColor,flags|TextFormatFlags.Right);
             }
         }
@@ -160,6 +193,6 @@ internal sealed class TaskbarWidget : Control {
         }
         return new COLORREFS{Background=bg,Foreground=bg.GetBrightness()>.58f?Color.FromArgb(30,30,30):Color.WhiteSmoke};
     }
-    protected override void Dispose(bool disposing){if(disposing){ReleaseSpace();tip.Dispose();}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){ReleaseSpace();tip.Dispose();surface.Dispose();}base.Dispose(disposing);}
 }
 

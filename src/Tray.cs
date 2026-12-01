@@ -29,6 +29,8 @@ internal sealed class Tray : ApplicationContext {
     readonly TaskbarWidget widget;
     readonly System.Windows.Forms.Timer position=new System.Windows.Forms.Timer();
     readonly Control dispatch=new Control();
+    readonly NotifyIcon alertIcon=new NotifyIcon();
+    readonly System.Windows.Forms.Timer alertTimeout=new System.Windows.Forms.Timer{Interval=15000};
     bool busy,closing,selectionChanged;
     DateTime nextHeadset=DateTime.MinValue;
     
@@ -62,6 +64,8 @@ internal sealed class Tray : ApplicationContext {
     }
     Tray() {
         Directory.CreateDirectory(Folder);
+        alertIcon.Icon=SystemIcons.Information;alertIcon.Text="PeripheralBatteryTray";
+        alertTimeout.Tick+=(s,e)=>{alertTimeout.Stop();alertIcon.Visible=false;};
         widget=new TaskbarWidget(menus); widget.OpenDetails+=delegate(Rectangle anchor){
             // Explorer finishes activating its taskbar after the child receives mouse-up.
             var settle=new System.Windows.Forms.Timer{Interval=100};
@@ -70,6 +74,10 @@ internal sealed class Tray : ApplicationContext {
         };
         for(int i=0;i<2;i++) {
             try { string s=File.ReadAllText(Path.Combine(Folder,"choice"+i)).Trim(); if(s.Length>0) selected[i]=s; } catch(IOException) {}
+            menus[i].Opening+=(sender,e)=>{
+                var item=((ContextMenuStrip)sender).Items["startup"] as ToolStripMenuItem;
+                if(item!=null)item.Checked=Preferences.StartsWithWindows();
+            };
             RestoreReading(i);
             icons[i].ContextMenuStrip=menus[i]; icons[i].MouseClick+=(sender,e)=>{if(e.Button==MouseButtons.Left)ToggleDetails(new Rectangle(Cursor.Position,Size.Empty));};
             Update(i,"Нет данных|Ожидание первого ответа");
@@ -89,7 +97,7 @@ internal sealed class Tray : ApplicationContext {
             }
         } catch(IOException) {}
     }
-    void ToggleDetails(Rectangle anchor){if(flyout==null)flyout=new DeviceFlyout(readings);flyout.Toggle(anchor);}
+    void ToggleDetails(Rectangle anchor){if(flyout==null)flyout=new DeviceFlyout(readings,()=>Poll(true),()=>busy);flyout.Toggle(anchor);}
     void PositionWidget(){bool fallback=!widget.Attach(); foreach(var icon in icons) icon.Visible=fallback;}
     void Menu(int i,IEnumerable<string> names) {
         var m=menus[i];
@@ -112,6 +120,13 @@ internal sealed class Tray : ApplicationContext {
             string path=Path.Combine(Folder,"status.txt");
             if(File.Exists(path)) Process.Start("notepad.exe","\""+path+"\"");
         });
+        var startup=new ToolStripMenuItem("Запускать при входе в Windows"){Checked=Preferences.StartsWithWindows()};
+        startup.Click+=(s,e)=>{
+            try {Preferences.SetStartup(!Preferences.StartsWithWindows());startup.Checked=Preferences.StartsWithWindows();}
+            catch(Exception ex){MessageBox.Show(ex.Message,"Автозапуск");}
+        };
+        startup.Name="startup";
+        m.Items.Add(startup);
         m.Items.Add("Выход",null,(s,e)=>ExitThread());
     }
     async Task<string> Run(string exe,string args,int timeout) {
@@ -137,7 +152,7 @@ internal sealed class Tray : ApplicationContext {
         }
         string presence=await Run(exe,"--read-presence",4000);
         if(!presence.Contains("Приёмник подключён")) return presence;
-        if(await Run(exe,"--read-idle",4000)!="idle") return "Нет свежих данных|Аудиосеанс активен или его состояние неизвестно";
+        if(await Run(exe,"--read-idle",4000)!="idle"){nextHeadset=DateTime.MinValue;return "Нет свежих данных|Аудиосеанс активен или его состояние неизвестно";}
         string headset=await Run(exe,"--read-headset",18000);
         if(headset.StartsWith("≈")) nextHeadset=DateTime.UtcNow.AddMinutes(15);
         return headset;
@@ -145,6 +160,7 @@ internal sealed class Tray : ApplicationContext {
     async void Poll(bool manual) {
         if(busy || closing) return;
         busy=true;
+        if(flyout!=null && flyout.Visible)flyout.RefreshRows();
         try {
             var mouse=selected[0]==defaults[0]?Run(Application.ExecutablePath,"--read-mouse",5000):Task.FromResult("");
             var head=selected[1]==defaults[1]?Head(manual):Task.FromResult("");
@@ -172,7 +188,7 @@ internal sealed class Tray : ApplicationContext {
             File.WriteAllLines(Path.Combine(Folder,"status.txt"),new[]{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"),lines[0],lines[1]},Encoding.UTF8);
         } catch(Exception e) {
             if(!closing) for(int i=0;i<2;i++) Update(i,"Нет данных|"+e.Message);
-        } finally {busy=false; if(selectionChanged && !closing) {selectionChanged=false; Poll(true);}}
+        } finally {busy=false; if(!closing && flyout!=null && flyout.Visible)flyout.RefreshRows(); if(selectionChanged && !closing) {selectionChanged=false; Poll(true);}}
     }
     string Update(int i,string result) {
         string[] a=result.Split('|');
@@ -194,6 +210,11 @@ internal sealed class Tray : ApplicationContext {
             string transport=selected[i]!=defaults[i]?"Bluetooth":i==1?"USB · LIGHTSPEED":detail.Contains("2,4")?"USB · 2,4 ГГц":detail.Contains("HID USB")?"USB · кабель":"AJAZZ HID";
             string previous;DateTime stamp;last.TryGetValue(key,out previous);times.TryGetValue(key,out stamp);
             readings[i]=DeviceReading.From(name,status,detail,transport,previous,stamp);
+            if(Preferences.RecordLevel(key,readings[i])){
+                alertIcon.Visible=true;
+                alertIcon.ShowBalloonTip(8000,"Низкий заряд",name+" · "+readings[i].Percent.Value+"%",ToolTipIcon.Warning);
+                alertTimeout.Stop();alertTimeout.Start();
+            }
             if(flyout!=null && flyout.Visible)flyout.RefreshRows();
         }
         Display(i,name,full,detail,level);
@@ -216,7 +237,7 @@ internal sealed class Tray : ApplicationContext {
         }
     }
     protected override void ExitThreadCore() {
-        closing=true; timer.Stop(); position.Stop();if(flyout!=null)flyout.Dispose();widget.Dispose();position.Dispose();
+        closing=true; alertTimeout.Dispose();alertIcon.Dispose();timer.Stop(); position.Stop();if(flyout!=null)flyout.Dispose();widget.Dispose();position.Dispose();
         foreach(var p in workers.ToArray()) try {
             // Let a short G435 transaction restore the audio bridge before exiting.
             if(!p.HasExited && !p.WaitForExit(18000)) p.Kill();
