@@ -49,7 +49,7 @@ internal static class Bluetooth {
         var lines=new List<string>();
         foreach(var row in rows) {
             int pct;
-            string value=row.Item4==false?"Отключено":row.Item4==true && levels.TryGetValue(row.Item1,out pct)?pct+"%":"Нет данных";
+            string value=row.Item4==false?"Отключено":row.Item4==true && levels.TryGetValue(row.Item1,out pct)?pct+"%":row.Item4==true?"Заряд недоступен":"Нет данных";
             lines.Add(row.Item2+"|"+row.Item3+"|"+value);
         }
         return string.Join("\n",lines.ToArray());

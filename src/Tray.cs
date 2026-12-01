@@ -24,6 +24,8 @@ internal sealed class Tray : ApplicationContext {
     readonly Dictionary<string,DateTime> times=new Dictionary<string,DateTime>();
     readonly List<Process> workers=new List<Process>();
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+    readonly DeviceReading[] readings=new DeviceReading[2];
+    DeviceFlyout flyout;
     readonly TaskbarWidget widget;
     readonly System.Windows.Forms.Timer position=new System.Windows.Forms.Timer();
     readonly Control dispatch=new Control();
@@ -60,12 +62,17 @@ internal sealed class Tray : ApplicationContext {
     }
     Tray() {
         Directory.CreateDirectory(Folder);
-        widget=new TaskbarWidget(menus);
+        widget=new TaskbarWidget(menus); widget.OpenDetails+=delegate(Rectangle anchor){
+            // Explorer finishes activating its taskbar after the child receives mouse-up.
+            var settle=new System.Windows.Forms.Timer{Interval=100};
+            settle.Tick+=(sender,e)=>{settle.Dispose();if(!closing)ToggleDetails(anchor);};
+            settle.Start();
+        };
         for(int i=0;i<2;i++) {
             try { string s=File.ReadAllText(Path.Combine(Folder,"choice"+i)).Trim(); if(s.Length>0) selected[i]=s; } catch(IOException) {}
             RestoreReading(i);
-            icons[i].ContextMenuStrip=menus[i];
-            Display(i,selected[i],"Нет данных","Ожидание первого ответа",null);
+            icons[i].ContextMenuStrip=menus[i]; icons[i].MouseClick+=(sender,e)=>{if(e.Button==MouseButtons.Left)ToggleDetails(new Rectangle(Cursor.Position,Size.Empty));};
+            Update(i,"Нет данных|Ожидание первого ответа");
             Menu(i,new string[0]);
         }
         IntPtr handle=dispatch.Handle;
@@ -82,6 +89,7 @@ internal sealed class Tray : ApplicationContext {
             }
         } catch(IOException) {}
     }
+    void ToggleDetails(Rectangle anchor){if(flyout==null)flyout=new DeviceFlyout(readings);flyout.Toggle(anchor);}
     void PositionWidget(){bool fallback=!widget.Attach(); foreach(var icon in icons) icon.Visible=fallback;}
     void Menu(int i,IEnumerable<string> names) {
         var m=menus[i];
@@ -94,7 +102,7 @@ internal sealed class Tray : ApplicationContext {
             var item=new ToolStripMenuItem(n,null,(s,e)=>{
                 selected[i]=n; selectionChanged=busy;
                 try {File.WriteAllText(Path.Combine(Folder,"choice"+i),n);} catch(IOException) {}
-                Display(i,n,"Нет данных","Ожидание опроса",null);
+                Update(i,"Нет данных|Ожидание опроса");
                 Poll(true);
             });
             item.Checked=n==selected[i]; list.DropDownItems.Add(item);
@@ -182,6 +190,12 @@ internal sealed class Tray : ApplicationContext {
             string old="Последнее показание "+last[key]+" "+times[key].ToString("HH:mm");
             full=status=="Отключено"?status+" · "+old:old;
         }
+        if(readings!=null){
+            string transport=selected[i]!=defaults[i]?"Bluetooth":i==1?"USB · LIGHTSPEED":detail.Contains("2,4")?"USB · 2,4 ГГц":detail.Contains("HID USB")?"USB · кабель":"AJAZZ HID";
+            string previous;DateTime stamp;last.TryGetValue(key,out previous);times.TryGetValue(key,out stamp);
+            readings[i]=DeviceReading.From(name,status,detail,transport,previous,stamp);
+            if(flyout!=null && flyout.Visible)flyout.RefreshRows();
+        }
         Display(i,name,full,detail,level);
         return name+" — "+full+" — "+detail+(fresh?" · "+times[key].ToString("HH:mm:ss"):"");
     }
@@ -202,7 +216,7 @@ internal sealed class Tray : ApplicationContext {
         }
     }
     protected override void ExitThreadCore() {
-        closing=true; timer.Stop(); position.Stop();widget.Dispose();position.Dispose();
+        closing=true; timer.Stop(); position.Stop();if(flyout!=null)flyout.Dispose();widget.Dispose();position.Dispose();
         foreach(var p in workers.ToArray()) try {
             // Let a short G435 transaction restore the audio bridge before exiting.
             if(!p.HasExited && !p.WaitForExit(18000)) p.Kill();

@@ -38,6 +38,15 @@ internal class Checks {
             }
             if(args.Length>0) grid.Save(args[0]);
         }
+        foreach(int pct in new[]{0,4,15,16,84,100}) {
+            var sample=DeviceReading.From("Mouse",pct+"%","HID","USB",null,DateTime.Now);
+            Require(sample.Percent==pct && sample.Low==(pct<=15),"fresh "+pct+"%");
+        }
+        var missing=DeviceReading.From("Headset","Заряд недоступен","","Bluetooth",null,DateTime.Now);
+        Require(missing.Value=="—" && missing.State=="Подключено" && missing.Caption=="Заряд недоступен","connected without battery");
+        var saved=DeviceReading.From("G435","Отключено","","USB","≈4%",DateTime.Now);
+        Require(saved.Percent==4 && saved.Stale && !saved.Low && saved.State=="Отключено","offline cached estimate");
+        Require(DeviceReading.From("Mouse","20% · Заряжается","","USB",null,DateTime.Now).Caption=="Заряжается","confirmed charge flag");
         SynchronizationContextReset();
         var run=typeof(Tray).GetMethod("Run",fields);
         var task=(Task<string>)run.Invoke(tray,new object[]{Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),"-NoProfile -Command Start-Sleep -Seconds 5",150});

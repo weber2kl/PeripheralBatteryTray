@@ -20,6 +20,7 @@ internal sealed class TaskbarWidget : Control {
     readonly ContextMenuStrip[] menus;
     readonly ToolTip tip=new ToolTip();
     IntPtr host;
+    public event Action<Rectangle> OpenDetails;
     int hovered=-1;
     public TaskbarWidget(ContextMenuStrip[] menus) {
         this.menus=menus;
@@ -67,7 +68,7 @@ internal sealed class TaskbarWidget : Control {
             value="·"+value;
         } else if(status.Contains("%")) value=status.Substring(0,status.IndexOf('%')+1);
         else value="—";
-        if(i==1) value=value.TrimStart('·','≈');
+        value=value.TrimStart('·','≈');
         labels[i]=value;descriptions[i]=name+" · "+status;
         AccessibleName=string.Join("; ",descriptions);
         if(hovered==i)tip.SetToolTip(this,descriptions[i]);
@@ -97,7 +98,7 @@ internal sealed class TaskbarWidget : Control {
     int At(Point p){return Stacked?(p.Y<Height/2?0:1):(p.X<Width/2?0:1);}
     protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.Location);if(hovered!=i){hovered=i;tip.SetToolTip(this,descriptions[i]);Invalidate();}}
     protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=-1;Invalidate();}
-    protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(e.Button==MouseButtons.Left || e.Button==MouseButtons.Right)menus[At(e.Location)].Show(Cursor.Position);}
+    protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(e.Button==MouseButtons.Left && OpenDetails!=null)OpenDetails(RectangleToScreen(ClientRectangle));else if(e.Button==MouseButtons.Right)menus[At(e.Location)].Show(Cursor.Position);}
     protected override void OnPaint(PaintEventArgs e) {
         Color bg=SystemColors.Control,fg=SystemColors.ControlText;
         if(!SystemInformation.HighContrast) {
@@ -107,7 +108,7 @@ internal sealed class TaskbarWidget : Control {
             bg=colors.Background;fg=colors.Foreground;
         }
         if(Width<1 || Height<1)return;
-        string key=Width+"|"+Height+"|"+bg.ToArgb()+"|"+fg.ToArgb()+"|"+labels[0]+"|"+labels[1];
+        string key=Width+"|"+Height+"|"+bg.ToArgb()+"|"+fg.ToArgb()+"|"+labels[0]+"|"+labels[1]+"|"+descriptions[0]+"|"+descriptions[1];
         if(key!=paintKey) {
             using(var frame=new Bitmap(Width,Height)) {
                 using(var graphics=Graphics.FromImage(frame))PaintReadings(graphics,bg,fg);
@@ -137,10 +138,12 @@ internal sealed class TaskbarWidget : Control {
             int px=Stacked?13:Math.Min(16,Math.Max(11,(cell.Width-4)/4));
             using(var font=new Font("Segoe UI",px,FontStyle.Regular,GraphicsUnit.Pixel)){
                 const TextFormatFlags flags=TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
-                int tw=TextRenderer.MeasureText(g,labels[i],font,new Size(400,100),flags).Width;
+                int tw=TextRenderer.MeasureText(g,"100%",font,new Size(400,100),flags).Width;
                 int x=cell.Left+Math.Max(1,(cell.Width-icon-2-tw)/2);
                 Glyph(g,i,new Rectangle(x,cell.Y+(cell.Height-icon)/2,icon,icon),fg,bg);
-                TextRenderer.DrawText(g,labels[i],font,new Rectangle(x+icon+2,cell.Top,Math.Max(1,cell.Right-x-icon-2),cell.Height),fg,flags);
+                int percent; bool low=int.TryParse(labels[i].TrimEnd('%'),out percent) && percent<=15 && !descriptions[i].Contains("Последнее показание");
+                Color textColor=low?(bg.GetBrightness()>.58f?Color.DarkRed:Color.LightSalmon):fg;
+                TextRenderer.DrawText(g,labels[i],font,new Rectangle(x+icon+2,cell.Top,Math.Max(1,cell.Right-x-icon-5),cell.Height),textColor,flags|TextFormatFlags.Right);
             }
         }
     }
